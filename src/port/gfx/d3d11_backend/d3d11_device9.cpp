@@ -1093,8 +1093,15 @@ void D3D11Device9::ApplyD3DCursor(bool forceIgnorePos)
 				return;
 		}
 	}
+	if (!m_d3dCursorVisible) {
+		if (m_d3dCursorHidePending) {            // the game just called ShowCursor(FALSE): hide once, then stay out of the way
+			m_d3dCursorHidePending = false;
+			::SetCursor(nullptr);
+		}
+		return;
+	}
 	static HCURSOR s_arrowCursor = LoadCursorA(nullptr, IDC_ARROW);
-	HCURSOR want = m_d3dCursorVisible ? (m_hD3dCursor ? m_hD3dCursor : s_arrowCursor) : nullptr;
+	HCURSOR want = m_hD3dCursor ? m_hD3dCursor : s_arrowCursor;
 	if (::GetCursor() != want)
 		::SetCursor(want);
 }
@@ -1118,6 +1125,7 @@ BOOL STDMETHODCALLTYPE D3D11Device9::ShowCursor(BOOL bShow)
 	const bool next = (bShow != FALSE);
 	if (m_d3dCursorVisible != next) {
 		m_d3dCursorVisible = next;
+		m_d3dCursorHidePending = !next;
 		ApplyD3DCursor(false);
 	}
 	return prev;
@@ -5214,8 +5222,11 @@ LRESULT CALLBACK D3D11Device9::BorderlessWndProc(HWND hwnd, UINT msg, WPARAM wp,
 				return 0;
 			}
 		}
+		// Only take over the cursor while the game turned the D3D9 cursor ON (IDirect3DDevice9::ShowCursor(TRUE)).
+		// SA-MP dialogs / menus use the normal Windows cursor (ShowCursor + SetCursor): leave that one alone,
+		// otherwise it is hidden every time the mouse moves over a dialog item.
 		if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && !self->m_isMinimized && !self->m_deactivating &&
-		    (self->m_isForeground || GetForegroundWindow() == hwnd)) {
+		    self->m_d3dCursorVisible && (self->m_isForeground || GetForegroundWindow() == hwnd)) {
 			static HCURSOR s_arrowCursor = LoadCursorA(nullptr, IDC_ARROW);
 			HCURSOR want = self->m_d3dCursorVisible ? (self->m_hD3dCursor ? self->m_hD3dCursor : s_arrowCursor) : nullptr;
 			if (::GetCursor() != want)

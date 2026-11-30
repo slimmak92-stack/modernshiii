@@ -455,6 +455,7 @@ private:
 	POINT            m_desktopCursor = {};
 	HCURSOR          m_hD3dCursor = nullptr;
 	bool             m_d3dCursorVisible = false;
+	bool m_d3dCursorHidePending = false;   // hide the Windows cursor once after ShowCursor(FALSE)
 	bool             m_hasUserWinRect = false;
 	RECT             m_userWinRect = {};
 	bool             m_hasWantWinRect = false;
