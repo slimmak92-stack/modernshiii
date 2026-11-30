@@ -33,6 +33,18 @@ jobs:
       #   - run: echo "RWINC=$env:GITHUB_WORKSPACE\rwsdk\include\d3d9" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       # ------------------------------------------------------------------------------------------
 
+      # RenderWare 3.6 headers: finds rwcore.h anywhere in the repo and sets RWINC.
+      # If your headers are NOT in the repo, replace this step with your own one that ends with:
+      #   echo "RWINC=<folder with rwcore.h>" >> $env:GITHUB_ENV
+      - name: Find RenderWare headers
+        shell: pwsh
+        run: |
+          if ($env:RWINC -and (Test-Path "$env:RWINC\rwcore.h")) { Write-Host "RWINC already set: $env:RWINC"; exit 0 }
+          $h = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -Filter rwcore.h -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $h) { throw "rwcore.h not found in the repo. Commit your RenderWare 3.6 headers (rwcore.h, rpworld.h ...) or add a step that sets RWINC." }
+          "RWINC=$($h.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "RWINC=$($h.DirectoryName)"
+
       - name: Compile shaders
         shell: cmd
         run: |
