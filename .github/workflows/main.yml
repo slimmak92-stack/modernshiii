@@ -33,17 +33,27 @@ jobs:
       #   - run: echo "RWINC=$env:GITHUB_WORKSPACE\rwsdk\include\d3d9" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       # ------------------------------------------------------------------------------------------
 
-      # RenderWare 3.6 headers: finds rwcore.h anywhere in the repo and sets RWINC.
-      # If your headers are NOT in the repo, replace this step with your own one that ends with:
-      #   echo "RWINC=<folder with rwcore.h>" >> $env:GITHUB_ENV
-      - name: Find RenderWare headers
+      # RenderWare 3.6 headers (rwcore.h, rwplcore.h, rpworld.h): looked up in this order
+      #   1) RWINC already set  2) anywhere in this repo  3) downloaded from DK22Pac/plugin-sdk
+      # A folder only counts if it has all three headers.
+      - name: Get RenderWare headers
         shell: pwsh
         run: |
-          if ($env:RWINC -and (Test-Path "$env:RWINC\rwcore.h")) { Write-Host "RWINC already set: $env:RWINC"; exit 0 }
-          $h = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Recurse -Filter rwcore.h -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $h) { throw "rwcore.h not found in the repo. Commit your RenderWare 3.6 headers (rwcore.h, rpworld.h ...) or add a step that sets RWINC." }
-          "RWINC=$($h.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "RWINC=$($h.DirectoryName)"
+          function Test-Rw($d) { (Test-Path "$d\rwcore.h") -and (Test-Path "$d\rwplcore.h") -and (Test-Path "$d\rpworld.h") }
+          function Find-Rw($root) {
+            Get-ChildItem -Path $root -Recurse -Filter rwcore.h -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.DirectoryName } | Where-Object { Test-Rw $_ } | Select-Object -First 1
+          }
+          $dir = $null
+          if ($env:RWINC -and (Test-Rw $env:RWINC)) { $dir = $env:RWINC }
+          if (-not $dir) { $dir = Find-Rw $env:GITHUB_WORKSPACE }
+          if (-not $dir) {
+            git clone --depth 1 https://github.com/DK22Pac/plugin-sdk.git "$env:RUNNER_TEMP\plugin-sdk"
+            $dir = Find-Rw "$env:RUNNER_TEMP\plugin-sdk"
+          }
+          if (-not $dir) { throw "No folder with rwcore.h + rwplcore.h + rpworld.h found (repo or plugin-sdk). Commit your RenderWare 3.6 headers to the repo." }
+          "RWINC=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "RWINC=$dir"
 
       - name: Compile shaders
         shell: cmd
