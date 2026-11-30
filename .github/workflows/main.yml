@@ -1,0 +1,136 @@
+name: main
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 32-bit MSVC (GTA SA is a 32-bit exe)
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      # fxc.exe comes with the Windows SDK: put its folder on PATH
+      - name: Find fxc
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter fxc.exe |
+                 Where-Object { $_.FullName -match '\\x86\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found" }
+          echo $fxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "fxc: $($fxc.FullName)"
+
+      # ------------------------------------------------------------------------------------------
+      # RenderWare 3.6 headers (rwcore.h, rpworld.h ...): KEEP YOUR OWN STEP THAT SETS RWINC.
+      # Whatever you used before (clone of a header repo, a vendored folder...) goes here and must end with
+      #   echo "RWINC=<path to the folder with rwcore.h>" >> $env:GITHUB_ENV
+      # Example if the headers are committed in the repo under rwsdk\include\d3d9:
+      #   - run: echo "RWINC=$env:GITHUB_WORKSPACE\rwsdk\include\d3d9" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      # ------------------------------------------------------------------------------------------
+
+      # RenderWare 3.6 headers (rwcore.h, rwplcore.h, rpworld.h): looked up in this order
+      #   1) RWINC already set  2) anywhere in this repo  3) downloaded from DK22Pac/plugin-sdk
+      # A folder only counts if it has all three headers.
+      - name: Get RenderWare headers
+        shell: pwsh
+        run: |
+          function Test-Rw($d) { (Test-Path "$d\rwcore.h") -and (Test-Path "$d\rwplcore.h") -and (Test-Path "$d\rpworld.h") }
+          function Find-Rw($root) {
+            Get-ChildItem -Path $root -Recurse -Filter rwcore.h -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.DirectoryName } | Where-Object { Test-Rw $_ } | Select-Object -First 1
+          }
+          $dir = $null
+          if ($env:RWINC -and (Test-Rw $env:RWINC)) { $dir = $env:RWINC }
+          if (-not $dir) { $dir = Find-Rw $env:GITHUB_WORKSPACE }
+          if (-not $dir) {
+            git clone --depth 1 https://github.com/DK22Pac/plugin-sdk.git "$env:RUNNER_TEMP\plugin-sdk"
+            $dir = Find-Rw "$env:RUNNER_TEMP\plugin-sdk"
+          }
+          if (-not $dir) { throw "No folder with rwcore.h + rwplcore.h + rpworld.h found (repo or plugin-sdk). Commit your RenderWare 3.6 headers to the repo." }
+          "RWINC=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "RWINC=$dir"
+
+      - name: Compile shaders
+        shell: cmd
+        run: |
+          rem ---- AO (HBAO+) ----
+          fxc /nologo /O3 /T vs_3_0 /E VSMain /Vn g_vsQuad /Fh src\ssao_vs.h src\ssao.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSAO /Vn g_psAO0 /D NDIR=4 /D NSTEP=4 /Fh src\ssao_ps_ao0.h src\ssao.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSAO /Vn g_psAO1 /D NDIR=8 /D NSTEP=4 /Fh src\ssao_ps_ao1.h src\ssao.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSAO /Vn g_psAO2 /D NDIR=8 /D NSTEP=4 /Fh src\ssao_ps_ao2.h src\ssao.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSBlur /Vn g_psBlur /Fh src\ssao_ps_blur.h src\ssao.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSComp /Vn g_psComp /Fh src\ssao_ps_comp.h src\ssao.hlsl || exit /b 1
+          rem ---- sharpen ----
+          fxc /nologo /O3 /T vs_3_0 /E VSMain /Vn g_vsSharpen /Fh src\sharpen_vs.h src\post_sharpen.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSSharpen /Vn g_psSharpen /Fh src\sharpen_ps.h src\post_sharpen.hlsl || exit /b 1
+          rem ---- bloom + depth haze ----
+          fxc /nologo /O3 /T vs_3_0 /E VSMain /Vn g_vsFx /Fh src\fx_vs.h src\fx.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSBright /Vn g_psFxBright /Fh src\fx_ps_bright.h src\fx.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSBlur /Vn g_psFxBlur /Fh src\fx_ps_blur.h src\fx.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSBloom /Vn g_psFxBloom /Fh src\fx_ps_bloom.h src\fx.hlsl || exit /b 1
+          fxc /nologo /O3 /T ps_3_0 /E PSHaze /Vn g_psFxHaze /Fh src\fx_ps_haze.h src\fx.hlsl || exit /b 1
+          rem ---- SMAA: only if the three official files were added to src\ ----
+          if exist src\SMAA.hlsl if exist src\AreaTex.h if exist src\SearchTex.h (
+            fxc /nologo /O3 /T vs_3_0 /E VSEdge /Vn g_vsSmaaEdge /Fh src\smaa_vs_edge.h src\post_smaa.hlsl || exit /b 1
+            fxc /nologo /O3 /T ps_3_0 /E PSEdge /Vn g_psSmaaEdge /Fh src\smaa_ps_edge.h src\post_smaa.hlsl || exit /b 1
+            fxc /nologo /O3 /T vs_3_0 /E VSWeight /Vn g_vsSmaaWeight /Fh src\smaa_vs_weight.h src\post_smaa.hlsl || exit /b 1
+            fxc /nologo /O3 /T ps_3_0 /E PSWeight /Vn g_psSmaaWeight /Fh src\smaa_ps_weight.h src\post_smaa.hlsl || exit /b 1
+            fxc /nologo /O3 /T vs_3_0 /E VSBlend /Vn g_vsSmaaBlend /Fh src\smaa_vs_blend.h src\post_smaa.hlsl || exit /b 1
+            fxc /nologo /O3 /T ps_3_0 /E PSBlend /Vn g_psSmaaBlend /Fh src\smaa_ps_blend.h src\post_smaa.hlsl || exit /b 1
+          ) else (
+            echo SMAA files not found in src, building without SMAA
+          )
+
+          rem ---- ModernDisplay D3D11 port shaders (headers go to src\port\obj) ----
+          if not exist src\port\obj mkdir src\port\obj
+          fxc /nologo /WX /O3 /T ps_2_0 /E main /Vn kPlayerMaterialPS /Fh src\port\obj\player_material_bc.h src\port\gfx\shaders\player_material.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T cs_5_0 /E main /Vn kDepthPyramidCS /Fh src\port\obj\depth_pyramid_cs_bc.h src\port\gfx\shaders\depth_pyramid_cs.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_ffp_3d /Vn kFfp3dVS /Fh src\port\obj\ffp_3d_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_ffp_3d_inst /Vn kFfp3dInstVS /Fh src\port\obj\ffp_3d_inst_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_ffp_2d /Vn kFfp2dVS /Fh src\port\obj\ffp_2d_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_ffp_2d_batch /Vn kFfp2dBatchVS /Fh src\port\obj\ffp_2d_batch_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_ffp /Vn kFfpPS /Fh src\port\obj\ffp_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_ffp_1tex_fast /Vn kFfp1TexFastPS /Fh src\port\obj\ffp_1tex_fast_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_ffp_1tex_fog_at /Vn kFfp1TexFogAtPS /Fh src\port\obj\ffp_1tex_fog_at_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_ffp_notex /Vn kFfpNoTexPS /Fh src\port\obj\ffp_notex_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_ffp_2d_batch /Vn kFfp2dBatchPS /Fh src\port\obj\ffp_2d_batch_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_blit /Vn kUtilBlitVS /Fh src\port\obj\util_blit_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_blit /Vn kUtilBlitPS /Fh src\port\obj\util_blit_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_simple_blit /Vn kSimpleBlitPS /Fh src\port\obj\simple_blit_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T vs_4_0 /E vs_clear /Vn kUtilClearVS /Fh src\port\obj\util_clear_vs_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+          fxc /nologo /WX /O3 /T ps_4_0 /E ps_clear /Vn kUtilClearPS /Fh src\port\obj\util_clear_ps_bc.h src\port\gfx\shaders\d3d11_ffp.hlsl || exit /b 1
+
+      # Two groups of sources, two sets of flags, one DLL:
+      #  - src\*.cpp + imgui  : the dualpass / HBAO / SMAA / menu code (same flags as before)
+      #  - src\port\**        : the ModernDisplay D3D11 port (C++20, SSE2, fast-math)
+      - name: Build dualpass.asi
+        shell: cmd
+        run: |
+          mkdir obj_dp obj_port
+          cl /nologo /c /MP /O2 /MT /EHsc /utf-8 /Zc:threadSafeInit- ^
+            /I src /I src\imgui /I "%RWINC%" /Fo:obj_dp\ ^
+            src\main.cpp src\ssao.cpp src\post.cpp src\fx.cpp src\menu.cpp ^
+            src\imgui\imgui.cpp src\imgui\imgui_draw.cpp src\imgui\imgui_tables.cpp src\imgui\imgui_widgets.cpp ^
+            src\imgui\imgui_impl_dx9.cpp src\imgui\imgui_impl_win32.cpp || exit /b 1
+          cl /nologo /c /MP /O2 /GL /Gw /arch:SSE2 /fp:fast /MT /EHsc /W3 /std:c++20 /utf-8 /DNDEBUG /DNOMINMAX ^
+            /I src\port /I src\port\obj /Fo:obj_port\ ^
+            src\port\port_main.cpp src\port\core\*.cpp src\port\gfx\*.cpp src\port\gfx\d3d11_backend\*.cpp || exit /b 1
+          link /nologo /DLL /LTCG /INCREMENTAL:NO /OPT:REF /OPT:ICF /OUT:dualpass.asi obj_dp\*.obj obj_port\*.obj ^
+            imm32.lib user32.lib kernel32.lib gdi32.lib dinput8.lib dxguid.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib || exit /b 1
+
+      - name: Collect
+        shell: cmd
+        run: |
+          mkdir out
+          copy dualpass.asi out\
+          copy dualpass.ini out\
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dualpass
+          path: out/
