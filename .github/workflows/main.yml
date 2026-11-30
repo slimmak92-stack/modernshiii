@@ -55,6 +55,19 @@ jobs:
           "RWINC=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "RWINC=$dir"
 
+      # Dear ImGui (in-game menu): only downloaded when src\imgui has no imgui.cpp. Files are copied FLAT into src\imgui.
+      - name: Get Dear ImGui
+        shell: pwsh
+        run: |
+          if (Test-Path "src\imgui\imgui.cpp") { Write-Host "ImGui already in src\imgui"; exit 0 }
+          git clone --depth 1 --branch v1.91.5 https://github.com/ocornut/imgui.git "$env:RUNNER_TEMP\imgui"
+          if ($LASTEXITCODE -ne 0) { throw "could not clone ImGui" }
+          New-Item -ItemType Directory -Force -Path src\imgui | Out-Null
+          $core = "imgui.cpp","imgui.h","imgui_draw.cpp","imgui_tables.cpp","imgui_widgets.cpp","imgui_internal.h","imconfig.h","imstb_rectpack.h","imstb_textedit.h","imstb_truetype.h"
+          foreach ($f in $core) { Copy-Item "$env:RUNNER_TEMP\imgui\$f" src\imgui\ -Force }
+          foreach ($f in "imgui_impl_dx9.cpp","imgui_impl_dx9.h","imgui_impl_win32.cpp","imgui_impl_win32.h") { Copy-Item "$env:RUNNER_TEMP\imgui\backends\$f" src\imgui\ -Force }
+          Get-ChildItem src\imgui
+
       - name: Compile shaders
         shell: cmd
         run: |
