@@ -1,3 +1,4 @@
+#include "road_surface_stub.h"
 #include "d3d9_proxy.h"
 #include "d3d11_presenter.h"
 #include "d3d11_backend/d3d11_device9.h"

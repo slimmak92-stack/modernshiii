@@ -1,3 +1,4 @@
+#include "../road_surface_stub.h"
 #include "d3d11_device9.h"
 #include "../async_screenshot.h"
 #include "../hiz_culler.h"
